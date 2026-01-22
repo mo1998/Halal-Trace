@@ -1,0 +1,6 @@
+
+{
+  "name": "HalalTrace AI",
+  "description": "An enterprise-grade, 100% open-source compliance platform featuring local-first document intelligence (PDF/Image) using Transformers.js and Tesseract.js.",
+  "requestFramePermissions": []
+}

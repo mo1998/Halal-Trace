@@ -1,0 +1,27 @@
+# fastapi==0.115.0
+# uvicorn==0.32.0
+# flask==3.0.0
+# groq==0.4.1
+# python-dotenv==1.0.0
+# pytesseract==0.3.13
+# transformers==4.45.0
+# torch==2.5.0
+# Pillow==11.0.0
+# pydantic==2.9.2
+# pymupdf==1.24.10
+# pdf2image==1.17.0
+# python-multipart==0.0.12
+
+fastapi
+uvicorn
+flask
+groq
+python-dotenv
+pytesseract
+transformers
+torch
+Pillow
+pydantic
+pymupdf
+pdf2image
+python-multipart
