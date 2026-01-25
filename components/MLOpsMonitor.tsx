@@ -118,7 +118,7 @@ const MLOpsMonitor: React.FC = () => {
         user: 'Admin User',
         action: 'Model Retraining Triggered',
         type: 'mlops',
-        details: 'Manual trigger for Production v2.4 recalibration'
+        details: 'Manual trigger for V1.0 recalibration'
       });
 
       // API call to trigger retrain

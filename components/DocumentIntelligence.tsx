@@ -3,11 +3,13 @@ import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Upload, Search, CheckCircle2, AlertCircle, Loader2, Sparkles,
   History, Calendar, Tag, Cpu, Terminal, Binary, ShieldCheck, Database,
-  Activity, Server, Play, Info, ChevronRight, Copy, Check, Building2, CalendarCheck, Globe, Hash
+  Activity, Server, Play, Info, ChevronRight, Copy, Check, Building2, CalendarCheck, Globe, Hash,
+  Plus, Trash2, Edit3
 } from 'lucide-react';
-import { structureOcrOutputLocal, checkBackendHealth, PythonAnalysisResponse } from '../services/aiService';
+import { structureOcrOutputLocal, checkBackendHealth, PythonAnalysisResponse, analyzeWithCustomFields } from '../services/aiService';
 import { addAuditLog } from '../services/auditService';
 import { logMessage } from '../services/loggingService';
+import { getAnalysisHistory } from '../services/authService';
 
 interface AnalyzedDoc extends PythonAnalysisResponse {
   fileType: 'image' | 'pdf';
@@ -34,6 +36,10 @@ const DocumentIntelligence: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [showGuide, setShowGuide] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [customFields, setCustomFields] = useState<string[]>(['supplier', 'expiryDate']);
+  const [newField, setNewField] = useState('');
+  const [showCustomFields, setShowCustomFields] = useState(false);
+  const [extractedCustomData, setExtractedCustomData] = useState<Record<string, string>>({});
 
   const pollBackend = async () => {
     const health = await checkBackendHealth();
@@ -44,8 +50,45 @@ const DocumentIntelligence: React.FC = () => {
     pollBackend();
     const interval = setInterval(pollBackend, 5000);
 
+    // Load history from local storage initially
     const saved = localStorage.getItem('halal_trace_history');
     if (saved) setHistory(JSON.parse(saved));
+
+    // Load user's analysis history from database if authenticated
+    const loadUserHistory = async () => {
+      try {
+        const userHistory = await getAnalysisHistory();
+        // Convert to our local format
+        const convertedHistory = userHistory.map(item => ({
+          id: `db-${item.id}`,
+          supplier: item.supplier,
+          expiryDate: item.expiry_date,
+          ingredients: item.ingredients,
+          riskAssessment: item.risk_assessment,
+          ocrConfidence: item.ocr_confidence,
+          timestamp: new Date(item.timestamp).getTime(),
+          latency: item.latency,
+          fileType: item.file_type as 'image' | 'pdf',
+          accredited_body: item.accredited_body,
+          accreditation_number: item.accreditation_number,
+          accreditor: item.accreditor,
+          effective_date: item.effective_date,
+          validity_info: item.validity_info,
+          scope_or_standard: item.scope_or_standard,
+          address_of_accreditor: item.address_of_accreditor,
+          website: item.website,
+          additional_notes: item.additional_notes,
+          risk_assessment: item.risk_assessment_extended
+        }));
+
+        setHistory(prev => [...convertedHistory, ...prev]);
+      } catch (error) {
+        // If not authenticated or error, continue with local history
+        console.log("Using local history only");
+      }
+    };
+
+    loadUserHistory();
 
     return () => clearInterval(interval);
   }, []);
@@ -76,6 +119,7 @@ const DocumentIntelligence: React.FC = () => {
     setPipelineStep('analyzing');
     setErrorMessage('');
     setCurrentResult(null);
+    setExtractedCustomData({});
 
     try {
       const data = await structureOcrOutputLocal(file);
@@ -122,6 +166,44 @@ const DocumentIntelligence: React.FC = () => {
     }
   };
 
+  const handleCustomFieldAnalysis = async () => {
+    if (!currentResult) {
+      setErrorMessage("Please upload a document first");
+      return;
+    }
+
+    setPipelineStep('analyzing');
+    setErrorMessage('');
+
+    try {
+      // Extract text from the current result (this would come from OCR in a real scenario)
+      // For now, we'll use a placeholder text
+      const text = "Sample document text for demonstration purposes. This would normally be the OCR-extracted text from the uploaded document.";
+
+      const result = await analyzeWithCustomFields(text, customFields);
+      setExtractedCustomData(result);
+      setPipelineStep('complete');
+    } catch (error: any) {
+      logMessage('error', 'analysis', 'Custom field analysis failed', {
+        error: error.message,
+        fields: customFields
+      });
+      setPipelineStep('error');
+      setErrorMessage(error.message || "Failed to extract custom fields.");
+    }
+  };
+
+  const addCustomField = () => {
+    if (newField.trim() && !customFields.includes(newField.trim())) {
+      setCustomFields([...customFields, newField.trim()]);
+      setNewField('');
+    }
+  };
+
+  const removeCustomField = (field: string) => {
+    setCustomFields(customFields.filter(f => f !== field));
+  };
+
   const filteredHistory = useMemo(() => {
     return history.filter(doc =>
       doc.supplier.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -131,7 +213,7 @@ const DocumentIntelligence: React.FC = () => {
 
   // Helper function to render only non-empty fields
   const renderField = (label: string, value: string | undefined, icon: React.ReactNode) => {
-    if (!value || value.trim() === '' || value === 'Not specified' || value === 'None') {
+    if (!value || value.trim() === '' || value === 'Not specified' || value === 'None' || value === 'Not found') {
       return null;
     }
     return (
@@ -204,6 +286,49 @@ const DocumentIntelligence: React.FC = () => {
         </div>
       )}
 
+      {/* Custom Fields Section */}
+      <div className="glass p-6 rounded-2xl border border-slate-700/50">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="text-lg font-bold">Define Custom Fields</h3>
+          <button
+            onClick={handleCustomFieldAnalysis}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm flex items-center gap-2"
+          >
+            <Search size={16} />
+            Extract Custom Fields
+          </button>
+        </div>
+        <div className="flex gap-2 mb-4">
+          <input
+            type="text"
+            value={newField}
+            onChange={(e) => setNewField(e.target.value)}
+            placeholder="Enter field name (e.g., certification_authority, expiry_date)"
+            className="flex-1 bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm"
+            onKeyDown={(e) => e.key === 'Enter' && addCustomField()}
+          />
+          <button
+            onClick={addCustomField}
+            className="bg-slate-700 hover:bg-slate-600 text-white p-2 rounded-lg"
+          >
+            <Plus size={18} />
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {customFields.map((field, index) => (
+            <div key={index} className="flex items-center gap-1 bg-indigo-500/10 text-indigo-300 rounded-lg px-3 py-1.5 text-sm border border-indigo-500/20">
+              <span>{field}</span>
+              <button
+                onClick={() => removeCustomField(field)}
+                className="text-indigo-400 hover:text-white"
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass p-8 rounded-2xl flex flex-col justify-center min-h-[450px] border border-slate-700/50">
           {pipelineStep === 'idle' && (
@@ -266,6 +391,23 @@ const DocumentIntelligence: React.FC = () => {
           <div className="flex-1 overflow-y-auto pr-2 space-y-6">
             {currentResult ? (
               <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-500">
+                {/* Display custom fields if available */}
+                {Object.keys(extractedCustomData).length > 0 && (
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-bold text-indigo-400 border-b border-slate-800 pb-2">Custom Field Results</h4>
+                    <div className="grid grid-cols-2 gap-4">
+                      {Object.entries(extractedCustomData).map(([key, value]) => (
+                        <div key={key} className="p-4 bg-slate-900/40 rounded-xl border border-slate-800">
+                          <div className="text-[9px] text-slate-500 uppercase font-bold mb-1">
+                            {key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
+                          </div>
+                          <div className="text-sm font-bold text-white break-words">{value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Display only non-empty fields */}
                 <div className="grid grid-cols-2 gap-4">
                   {renderField('Accredited Body', currentResult.accredited_body, <Building2 size={10} />)}

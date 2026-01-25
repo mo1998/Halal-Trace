@@ -46,7 +46,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
         <div className="text-xs text-slate-500 mb-1 uppercase tracking-wider font-semibold">Model Status</div>
         <div className="flex items-center gap-2">
           <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></div>
-          <div className="text-sm font-medium text-slate-200">Production v2.4</div>
+          <div className="text-sm font-medium text-slate-200">V1.0</div>
         </div>
       </div>
     </div>

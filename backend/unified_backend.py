@@ -1,6 +1,7 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 import io
 import time
 import random
@@ -18,6 +19,13 @@ from PIL import Image
 from transformers import pipeline
 import torch
 import fitz  # PyMuPDF
+from passlib.context import CryptContext
+from jose import JWTError, jwt
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+
+# Import database modules
+from backend.database import engine, SessionLocal, Base, User, AnalysisResult as DBAnalysisResult, get_db, hash_password, verify_password
+from backend.auth import authenticate_user, create_access_token, get_current_user, get_password_hash
 
 # Load environment variables
 load_dotenv()
@@ -397,6 +405,10 @@ async def analyze_document(file: UploadFile = File(...)):
         print(f"[ERROR] Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
+class CustomFieldsRequest(BaseModel):
+    text: str
+    fields: List[str]
+
 @app.post("/analyze-document")
 async def analyze_document_with_llm(request: DocumentAnalysisRequest):
     """Analyze a document and extract structured information using LLM"""
@@ -446,6 +458,66 @@ async def analyze_document_with_llm(request: DocumentAnalysisRequest):
         })
 
         return result
+
+    except json.JSONDecodeError:
+        return {"error": "Invalid JSON in response from LLM"}, 500
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+@app.post("/analyze-with-custom-fields")
+async def analyze_with_custom_fields(request: CustomFieldsRequest):
+    """Analyze a document and extract only the specified custom fields using LLM"""
+    try:
+        raw_text = request.text
+        custom_fields = request.fields
+
+        if not raw_text:
+            return {"error": "No text provided"}, 400
+
+        if not custom_fields or len(custom_fields) == 0:
+            return {"error": "No custom fields specified"}, 400
+
+        # Create a dynamic prompt for the LLM based on the requested fields
+        fields_str = ", ".join(custom_fields)
+
+        if client is None:
+            # Raise an error if client is not available
+            print("Error: LLM client not available")
+            raise HTTPException(status_code=500, detail="LLM client not available. Please set GROQ_API_KEY environment variable.")
+
+        chat_completion = client.chat.completions.create(
+            messages=[
+                {
+                    "role": "system",
+                    "content": f"""You are an expert document analyzer. Extract only the following fields from the provided document text: {fields_str}.
+
+For each field, return the value if found in the document, or "Not found" if not present.
+Return the results as a JSON object with the field names as keys and their extracted values as values."""
+                },
+                {
+                    "role": "user",
+                    "content": f"Extract the following fields from this document: {fields_str}\n\nDocument text:\n\n{raw_text}"
+                }
+            ],
+            model="openai/gpt-oss-20b",
+            response_format={"type": "json_object"},
+            temperature=0.1,
+            max_tokens=2000
+        )
+
+        # Parse the response
+        response_content = chat_completion.choices[0].message.content
+        extracted_data = json.loads(response_content)
+
+        # Add audit log
+        AuditService.add_audit_log({
+            "user": "System",
+            "action": "Custom Field Analysis",
+            "type": "analysis",
+            "details": f"Analyzed document for custom fields: {', '.join(custom_fields)}"
+        })
+
+        return extracted_data
 
     except json.JSONDecodeError:
         return {"error": "Invalid JSON in response from LLM"}, 500
@@ -585,6 +657,279 @@ async def trigger_model_retrain(request: RetrainRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to trigger retrain: {str(e)}")
+
+# Authentication models
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+class UserCreate(BaseModel):
+    username: str
+    email: str
+    password: str
+
+class UserResponse(BaseModel):
+    id: int
+    username: str
+    email: str
+
+# Authentication endpoints
+@app.post("/register", response_model=UserResponse)
+async def register(user: UserCreate, db: Session = Depends(get_db)):
+    # Check if user already exists
+    existing_user = db.query(User).filter((User.username == user.username) | (User.email == user.email)).first()
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Username or email already registered")
+
+    # Create new user
+    hashed_password = get_password_hash(user.password)
+    db_user = User(username=user.username, email=user.email, hashed_password=hashed_password)
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+
+    return db_user
+
+@app.post("/token", response_model=Token)
+async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = authenticate_user(db, form_data.username, form_data.password)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    access_token = create_access_token(data={"sub": user.username})
+    return {"access_token": access_token, "token_type": "bearer"}
+
+@app.get("/users/me", response_model=UserResponse)
+async def read_users_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+# Protected analyze endpoint that saves to database
+@app.post("/analyze-protected")
+async def analyze_document_protected(file: UploadFile = File(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    start_time = time.time()
+
+    try:
+        print(f"[ANALYZE] Starting analysis for file: {file.filename}")
+        print(f"[ANALYZE] Classifier available: {classifier is not None}")
+        print(f"[ANALYZE] Running on device: {device}")
+
+        raw_text = ""
+        file_ext = file.filename.lower() if file.filename else ""
+
+        contents = await file.read()
+        print(f"[ANALYZE] File content read, size: {len(contents)} bytes")
+
+        # Handle different file types
+        if file_ext.endswith('.pdf'):
+            print("[ANALYZE] Processing PDF file")
+            raw_text = extract_text_from_pdf(contents)
+            print(f"[ANALYZE] PDF text extraction completed, extracted text length: {len(raw_text)}")
+        else:
+            # Handle image files
+            try:
+                image = Image.open(io.BytesIO(contents))
+                print(f"[ANALYZE] Image opened successfully: {image.format}, {image.size}")
+
+                raw_text = pytesseract.image_to_string(image)
+                print(f"[ANALYZE] OCR completed, extracted text length: {len(raw_text)}")
+            except Exception as ocr_error:
+                print(f"[ANALYZE] OCR failed: {str(ocr_error)}")
+                raw_text = ""
+
+        # Fail if OCR fails and no text is extracted
+        if not raw_text.strip():
+            print("[ANALYZE] No text extracted from document")
+            raise HTTPException(status_code=400, detail="No text could be extracted from the uploaded document.")
+
+        # Extract Entities via NLP (Heuristics)
+        lines = [l.strip() for l in raw_text.split('\n') if len(l.strip()) > 2]
+        supplier = "Unknown Supplier"
+        for line in lines:
+            if any(key in line for key in ['Corp', 'Ltd', 'Inc']):
+                supplier = line.strip()
+                break
+
+        # AI Risk Classification
+        top_label = "Unknown"
+        score = 0.0
+
+        if classifier:
+            print("[ANALYZE] Starting AI classification")
+            try:
+                candidate_labels = ["Halal Compliant", "Suspect Ingredient", "Expired", "Unauthorized"]
+                result = classifier(raw_text, candidate_labels)
+                top_label = result['labels'][0]
+                score = result['scores'][0]
+                print(f"[ANALYZE] Classification completed: {top_label} with {score:.2%} confidence")
+            except Exception as classify_error:
+                print(f"[ANALYZE] Classification failed: {str(classify_error)}")
+                # Continue with default values
+
+        ingredients = [word.strip(',.') for word in raw_text.split() if len(word) > 5 and word.istitle() and word.lower() not in LABEL_BLACKLIST]
+
+        risk_msg = f"Python AI Logic: Verified as [{top_label}] with {score:.2%} confidence."
+        if top_label != "Halal Compliant":
+            risk_msg += " WARNING: Manual audit required."
+
+        print(f"[ANALYZE] Analysis completed successfully in {(time.time() - start_time)*1000:.2f}ms")
+
+        # Create analysis result record
+        analysis_result = DBAnalysisResult(
+            user_id=current_user.id,
+            supplier=supplier,
+            expiry_date="Unknown",
+            ingredients=json.dumps(list(set(ingredients))[:8]),  # Store as JSON string
+            risk_assessment=risk_msg,
+            ocr_confidence=score * 100,
+            latency=(time.time() - start_time) * 1000,
+            file_name=file.filename,
+            file_type='pdf' if file_ext.endswith('.pdf') else 'image',
+            timestamp=datetime.utcnow()
+        )
+
+        db.add(analysis_result)
+        db.commit()
+        db.refresh(analysis_result)
+
+        return {
+            "id": f"py-{analysis_result.id}",
+            "supplier": supplier,
+            "expiryDate": "Unknown",
+            "ingredients": list(set(ingredients))[:8],
+            "riskAssessment": risk_msg,
+            "ocrConfidence": score * 100,
+            "timestamp": time.time(),
+            "latency": (time.time() - start_time) * 1000
+        }
+
+    except Exception as e:
+        print(f"[ERROR] Analysis failed with exception: {str(e)}")
+        print(f"[ERROR] Exception type: {type(e).__name__}")
+        import traceback
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+
+# Protected analyze document endpoint
+@app.post("/analyze-document-protected")
+async def analyze_document_with_llm_protected(request: DocumentAnalysisRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    try:
+        raw_text = request.text
+
+        if not raw_text:
+            return {"error": "No text provided"}, 400
+
+        # Extract fields using LLM
+        extracted_data = DocumentAnalyzer.extract_fields_with_llm(raw_text)
+
+        # Validate the extracted fields
+        validation = DocumentAnalyzer.validate_fields(extracted_data, raw_text)
+
+        if not validation["isValid"]:
+            print(f"Field validation failed: {validation['errors']}")
+
+        # Return the validated data - mapping new fields to the old structure for compatibility
+        result = {
+            "supplier": extracted_data.get("accredited_body") or extracted_data.get("supplier", "Analysis Pending"),
+            "certificateBody": extracted_data.get("accreditor") or extracted_data.get("certificateBody", "Detected via Remote Engine"),
+            "issueDate": extracted_data.get("effective_date") or extracted_data.get("issueDate", ""),
+            "expiryDate": extracted_data.get("validity_info") or extracted_data.get("expiryDate", ""),
+            "ingredients": extracted_data.get("ingredients", []),
+            "riskAssessment": extracted_data.get("risk_assessment") or extracted_data.get("riskAssessment", "Automated verification pending."),
+            "validationErrors": validation["errors"],
+            # Include all new fields as well
+            "accredited_body": extracted_data.get("accredited_body"),
+            "accreditation_number": extracted_data.get("accreditation_number"),
+            "accreditor": extracted_data.get("accreditor"),
+            "effective_date": extracted_data.get("effective_date"),
+            "validity_info": extracted_data.get("validity_info"),
+            "scope_or_standard": extracted_data.get("scope_or_standard"),
+            "address_of_accreditor": extracted_data.get("address_of_accreditor"),
+            "website": extracted_data.get("website"),
+            "additional_notes": extracted_data.get("additional_notes"),
+            "risk_assessment": extracted_data.get("risk_assessment")
+        }
+
+        # Create analysis result record
+        analysis_result = DBAnalysisResult(
+            user_id=current_user.id,
+            supplier=result["supplier"],
+            expiry_date=result["expiryDate"],
+            ingredients=json.dumps(result["ingredients"]),  # Store as JSON string
+            risk_assessment=result["riskAssessment"],
+            ocr_confidence=95.0,  # Default confidence
+            file_name="document_input",  # Since this is text input
+            file_type="text",
+            # Additional fields
+            accredited_body=result.get("accredited_body"),
+            accreditation_number=result.get("accreditation_number"),
+            accreditor=result.get("accreditor"),
+            effective_date=result.get("effective_date"),
+            validity_info=result.get("validity_info"),
+            scope_or_standard=result.get("scope_or_standard"),
+            address_of_accreditor=result.get("address_of_accreditor"),
+            website=result.get("website"),
+            additional_notes=result.get("additional_notes"),
+            risk_assessment_extended=result.get("risk_assessment"),
+            timestamp=datetime.utcnow()
+        )
+
+        db.add(analysis_result)
+        db.commit()
+        db.refresh(analysis_result)
+
+        # Add audit log
+        AuditService.add_audit_log({
+            "user": "System",
+            "action": "Document Analysis",
+            "type": "analysis",
+            "details": f"Analyzed document for {result['supplier']}, extracted {len(result['ingredients'])} ingredients"
+        })
+
+        return result
+
+    except json.JSONDecodeError:
+        return {"error": "Invalid JSON in response from LLM"}, 500
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+# Endpoint to get user's analysis history
+@app.get("/analysis-history")
+async def get_analysis_history(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    analyses = db.query(DBAnalysisResult).filter(DBAnalysisResult.user_id == current_user.id).order_by(DBAnalysisResult.timestamp.desc()).all()
+
+    # Convert to appropriate format
+    results = []
+    for analysis in analyses:
+        results.append({
+            "id": analysis.id,
+            "supplier": analysis.supplier,
+            "expiry_date": analysis.expiry_date,
+            "ingredients": json.loads(analysis.ingredients) if analysis.ingredients else [],
+            "risk_assessment": analysis.risk_assessment,
+            "ocr_confidence": analysis.ocr_confidence,
+            "timestamp": analysis.timestamp.isoformat() if analysis.timestamp else None,
+            "latency": analysis.latency,
+            "file_name": analysis.file_name,
+            "file_type": analysis.file_type,
+            "accredited_body": analysis.accredited_body,
+            "accreditation_number": analysis.accreditation_number,
+            "accreditor": analysis.accreditor,
+            "effective_date": analysis.effective_date,
+            "validity_info": analysis.validity_info,
+            "scope_or_standard": analysis.scope_or_standard,
+            "address_of_accreditor": analysis.address_of_accreditor,
+            "website": analysis.website,
+            "additional_notes": analysis.additional_notes,
+            "risk_assessment_extended": analysis.risk_assessment_extended
+        })
+
+    return results
+
+# Create tables on startup
+Base.metadata.create_all(bind=engine)
 
 if __name__ == "__main__":
     import uvicorn

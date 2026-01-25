@@ -1,8 +1,8 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
-  AreaChart, Area, BarChart, Bar, Cell 
+import {
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  AreaChart, Area, BarChart, Bar, Cell
 } from 'recharts';
 import { AlertTriangle, CheckCircle, TrendingDown, ShieldCheck as LucideShieldCheck, Cpu } from 'lucide-react';
 
@@ -41,7 +41,7 @@ const Dashboard: React.FC = () => {
     }
 
     const avgRisk = history.reduce((acc, curr) => {
-      const isSuspect = curr.riskAssessment.toLowerCase().includes('warning') || 
+      const isSuspect = curr.riskAssessment.toLowerCase().includes('warning') ||
                        curr.riskAssessment.toLowerCase().includes('risk');
       return acc + (isSuspect ? 75 : 10);
     }, 0) / history.length;
@@ -55,7 +55,7 @@ const Dashboard: React.FC = () => {
       d.setDate(d.getDate() - (6 - i));
       const dateStr = d.toLocaleDateString('en-US', { weekday: 'short' });
       const dayDocs = history.filter(h => new Date(h.timestamp).toDateString() === d.toDateString());
-      
+
       return {
         name: dateStr,
         count: dayDocs.length,
@@ -84,7 +84,6 @@ const Dashboard: React.FC = () => {
       <header className="flex justify-between items-end mb-8">
         <div>
           <h2 className="text-3xl font-bold">Local-First AI Dashboard</h2>
-          <p className="text-slate-400">Live intelligence running on local Tesseract + BERT WASM</p>
         </div>
         <div className="flex items-center gap-3 bg-slate-900 border border-slate-800 p-2 px-4 rounded-xl">
           <div className="p-2 bg-emerald-500/10 rounded-lg">
@@ -132,7 +131,7 @@ const Dashboard: React.FC = () => {
               <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
               <XAxis dataKey="name" stroke="#64748b" axisLine={false} tickLine={false} />
               <YAxis stroke="#64748b" axisLine={false} tickLine={false} />
-              <Tooltip 
+              <Tooltip
                 contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '12px' }}
                 itemStyle={{ color: '#f8fafc' }}
               />
