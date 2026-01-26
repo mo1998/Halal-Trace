@@ -256,8 +256,3 @@ The frontend runs on **port 3000** and automatically connects to the unified bac
 * User-specific analysis history stored and retrieved
 
 ---
-
-**Engineered for AI Portfolios**
-*Demonstrating professional full-stack AI development with Python and React.*
-
----
