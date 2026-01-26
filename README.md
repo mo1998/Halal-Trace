@@ -1,9 +1,23 @@
-
-
 # **HalalTrace AI – Enterprise AI Compliance Platform**
 
 **HalalTrace AI** is an AI-powered compliance platform designed to ensure **Halal certification authenticity** and **supply chain integrity**.
 The platform combines a **React-based high-fidelity dashboard** with a **high-performance Python FastAPI backend** to deliver **enterprise-grade document verification and risk assessment** capabilities.
+
+## 🖼️ Screenshots
+
+Here are screenshots of the running HalalTrace AI platform:
+
+![Screenshot 1](Images/Screenshot_1.jpeg)
+
+![Screenshot 2](Images/Screenshot_2.jpeg)
+
+![Screenshot 3](Images/Screenshot_3.jpeg)
+
+![Screenshot 4](Images/Screenshot_4.jpeg)
+
+![Screenshot 5](Images/Screenshot_5.jpeg)
+
+![Screenshot 6](Images/Screenshot_6.jpeg)
 
 ---
 
